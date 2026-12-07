@@ -1,0 +1,771 @@
+# Account
+
+All methods can throw `AuthException`, `BannedException`, `RateLimitException` and `TransportException`.
+
+## PaymentAsync
+
+Money and bonus balances.
+
+```csharp
+Task<Balances> PaymentAsync(CancellationToken cancellationToken = default)
+```
+
+`Balances`: `{ Payment, Bonus }`. `Payment`: `{ Id, IdUser, Spent, IncomeUsd, IncomeNow, CreatedAt, UpdatedAt, Balance }` — the amounts are JSON **numbers** here, unlike everywhere else, and arrive as `decimal`. `Bonus`: `{ Id, UserId, Balance, CreatedAt, UpdatedAt }` with `Balance` a decimal string; `null` until the first bonus. For the money balance as a string use [`Client.BalanceAsync()`](https://on-org.github.io/onlineproxy-dotnet-api/client#balanceasync).
+
+```csharp
+var balances = await client.Account.PaymentAsync();
+Console.WriteLine($"{balances.Payment?.Balance} USD, bonus {balances.Bonus?.Balance ?? "0.00"}");
+```
+
+## CheckBalanceAsync
+
+Whether the balances cover `count` proxies at `price` each, and how the payment would be split (bonus balance first).
+
+```csharp
+Task<BalanceCheck> CheckBalanceAsync(string price, int count, CancellationToken cancellationToken = default)
+```
+
+| Param   | Type     | Description              |
+| ------- | -------- | ------------------------ |
+| `price` | `string` | Price of one proxy, USD. |
+| `count` | `int`    | 1–10.                    |
+
+`BalanceCheck`: `{ Enough, Lack, BonusUsage, BonusLeft, BonusCredit, BalanceUsage, BalanceLeft }`, amounts as decimal strings.
+
+```csharp
+var check = await client.Account.CheckBalanceAsync("2.50", 3);
+if (!check.Enough) Console.WriteLine($"top up {check.Lack} USD");
+```
+
+Errors: `ValidationException`, `ApiException` with `Status` 200 for a billing error (`Payment not found!`).
+
+## PeriodsAsync
+
+Rental periods in days. Deprecated by the server: prefer [`Sale.PoolsAsync()`](https://on-org.github.io/onlineproxy-dotnet-api/sale#poolsasync).
+
+```csharp
+Task<IReadOnlyList<int>> PeriodsAsync(CancellationToken cancellationToken = default)
+```
+
+```csharp
+var periods = await client.Account.PeriodsAsync(); // [1, 7, 14, 30]
+```
+
+## FeeAsync
+
+The service fee included in catalog prices: `Percent` of the price, at least `Min`. Purchases below `Min` are refused.
+
+```csharp
+Task<Fee> FeeAsync(CancellationToken cancellationToken = default)
+```
+
+`Fee`: `{ Percent (decimal), Min (string) }`.
+
+```csharp
+var fee = await client.Account.FeeAsync();
+Console.WriteLine($"{fee.Percent} %, at least {fee.Min} USD");
+```
+
+
+# Changelog
+
+The full history is in [CHANGELOG.md](https://github.com/on-org/onlineproxy-dotnet-api/blob/main/CHANGELOG.md){rel="&#x22;nofollow&#x22;"}.
+
+## 1.0.0
+
+First release of the C# / .NET SDK for the OnlineProxy API, on the same contract as the other OnlineProxy SDKs (the JS SDK 2.0.0 is the reference).
+
+- `OnlineProxyClient` with four sections: `Client` (Client API), `Sale`, `Orders`, `Account` — the whole buyer API. Async methods with `CancellationToken`; `netstandard2.0` and `net8.0` (.NET Framework 4.6.2+, .NET 6+, Unity/Mono).
+- The token is sent as a Bearer header, never in the URL; injectable `ITransport` (your own `HttpClient`).
+- Money stays a decimal string; models follow the OpenAPI specs.
+- Typed exceptions by HTTP status: `ApiException`, `AuthException`, `BannedException`, `NotFoundException`, `ValidationException`, `RateLimitException` (`RetryAfter`), `TransportException`.
+- `MockOnlineProxy`: an offline fake of the API for your tests — see [Testing](https://on-org.github.io/onlineproxy-dotnet-api/testing).
+
+
+# Client API
+
+The Client API (`https://onlineproxy.io/api/client/v1`) is the minimal integration: check prices, buy one proxy, manage it. A proxy here is the same object as an order in [`client.Orders`](https://on-org.github.io/onlineproxy-dotnet-api/orders): `proxy.Id` works there too.
+
+`ProxyFilter`: `{ GeoCountry, GeoRegion, GeoCity, GeoOperator, Type, Protocol }` — `IReadOnlyList<string>?` each, `null` or empty = any value. `Type` values: `private`, `shared`; `Protocol`: `http`, `socks5`.
+
+`Proxy`: `{ Id, Login, Password, Protocol, Host, Port, GeoCountry, GeoCity, GeoOperator, Private, RotateIpUrl, RotateIpFreq, RotateIpFreqOptions, CityRotation, RotateCityFreq, StartAt, StopAt }`. `Login`/`Password`/`GeoCity`/`GeoOperator` may be `null`; `RotateIpUrl` is `null` when the IP cannot be rotated on demand.
+
+All methods can throw `AuthException` (401), `BannedException` (456), `RateLimitException` (429, 60 requests per minute) and `TransportException`.
+
+## BalanceAsync
+
+Account balance in USD.
+
+```csharp
+Task<Balance> BalanceAsync(CancellationToken cancellationToken = default)
+```
+
+`Balance.Value` is a decimal string with 2 decimals, negative when below zero.
+
+```csharp
+var balance = await client.Client.BalanceAsync(); // balance.Value == "97.50"
+```
+
+## FiltersAsync
+
+Filter values of the proxies available for purchase under the given filters.
+
+```csharp
+Task<AvailableFilters> FiltersAsync(ProxyFilter? filter = null, CancellationToken cancellationToken = default)
+```
+
+`AvailableFilters`: `{ GeoCountry: string?[], GeoRegion: string?[], GeoCity: FilterCity[] { GeoCity, GeoCountry }, GeoOperator: FilterOperator[] { GeoOperator, GeoCountry }, Type, Protocol }`. The server may send any list as an object with numeric keys (`{"0": "RU", "2": "BG"}`); the client always returns lists, in order.
+
+```csharp
+var filters = await client.Client.FiltersAsync(new ProxyFilter { GeoCountry = new[] { "DE" } });
+foreach (var city in filters.GeoCity) Console.WriteLine(city.GeoCity);
+```
+
+Errors: `ValidationException` for malformed filters.
+
+## TariffsAsync
+
+Purchase periods under the filters with their current minimum price.
+
+```csharp
+Task<IReadOnlyList<Tariff>> TariffsAsync(ProxyFilter? filter = null, CancellationToken cancellationToken = default)
+```
+
+`Tariff`: `{ Period, Price }`. Empty when nothing is available. Pass `Period` and `Price` unchanged to `OrderAsync`.
+
+```csharp
+var tariffs = await client.Client.TariffsAsync(new ProxyFilter { GeoCountry = new[] { "DE" }, Type = new[] { "private" } });
+```
+
+## OrderAsync
+
+Buys one proxy and charges the balance. Not idempotent: each call buys a new proxy.
+
+```csharp
+Task<Proxy> OrderAsync(int period, string price, OrderFilter? filters = null, CancellationToken cancellationToken = default)
+```
+
+| Param     | Type           | Description                                                                                                                     |
+| --------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `period`  | `int`          | Days, a `Period` of `TariffsAsync()`.                                                                                           |
+| `price`   | `string`       | Must equal the current `Price` of that period for the same filters (higher too is refused).                                     |
+| `filters` | `OrderFilter?` | `ProxyFilter` plus `bool? CityRotation` (`true` — only proxies with city rotation). Use the same filters as for `TariffsAsync`. |
+
+```csharp
+var proxy = await client.Client.OrderAsync(1, "2.50", new OrderFilter { GeoCountry = new[] { "DE" } });
+```
+
+Errors: `ApiException` 400 `No proxies available to order` (nothing matches, or the price is not the current one) or `Low Balance`; `ValidationException` (a missing period, an invalid price).
+
+## ProxiesAsync
+
+Your proxies, without pagination, in no guaranteed order.
+
+```csharp
+Task<IReadOnlyList<Proxy>> ProxiesAsync(bool? expired = null, CancellationToken cancellationToken = default)
+```
+
+Default: active proxies. `expired: true`: only finished ones (expired or refunded). Proxies of auto-renewal orders that have not started are in neither list.
+
+```csharp
+var active = await client.Client.ProxiesAsync();
+var finished = await client.Client.ProxiesAsync(expired: true);
+```
+
+## ProxyAsync
+
+One proxy, in any state.
+
+```csharp
+Task<Proxy> ProxyAsync(long id, CancellationToken cancellationToken = default)
+```
+
+```csharp
+var proxy = await client.Client.ProxyAsync(id);
+```
+
+Errors: `NotFoundException`, `AuthException` 403 (another account's proxy).
+
+## UpdateProxyAsync
+
+Changes the automatic IP and city rotation frequency. `0` disables it; `null` leaves the value unchanged.
+
+```csharp
+Task<Proxy> UpdateProxyAsync(long id, int? rotateIpFreq = null, int? rotateCityFreq = null, CancellationToken cancellationToken = default)
+```
+
+| Param            | Type   | Description                                              |
+| ---------------- | ------ | -------------------------------------------------------- |
+| `rotateIpFreq`   | `int?` | Minutes, 0–60. Non-zero needs `RotateIpUrl`.             |
+| `rotateCityFreq` | `int?` | Hours: 0, 2, 8, 12 or 24. Non-zero needs `CityRotation`. |
+
+```csharp
+var proxy = await client.Client.UpdateProxyAsync(id, rotateIpFreq: 5);
+```
+
+Errors: `ValidationException` (out of range, unsupported rotation), `ApiException` 400 `Proxy expired.`, `NotFoundException`.
+
+## RotateCityAsync
+
+Queues a change of the proxy server within the same city. Once per 180 s per proxy.
+
+```csharp
+Task RotateCityAsync(long id, CancellationToken cancellationToken = default)
+```
+
+```csharp
+await client.Client.RotateCityAsync(id);
+```
+
+Errors: `RateLimitException` (cooldown; `RetryAfter` holds the seconds left), `ApiException` 400 (no city rotation, or not active).
+
+## FingerprintProfilesAsync
+
+TCP-fingerprint profiles a private proxy supports, and the current one.
+
+```csharp
+Task<FingerprintProfiles> FingerprintProfilesAsync(long id, CancellationToken cancellationToken = default)
+```
+
+`FingerprintProfiles`: `{ Profiles, Current }`; `Current` is `null` for the provider default.
+
+```csharp
+var fingerprints = await client.Client.FingerprintProfilesAsync(id);
+Console.WriteLine($"{fingerprints.Current ?? "default"} of {string.Join(", ", fingerprints.Profiles)}");
+```
+
+Errors: `ApiException` 400 `Provider doesn't support fingerprint.` (shared proxy or provider without fingerprints).
+
+## SetFingerprintAsync
+
+Sets the TCP-fingerprint profile, or resets it to the provider default with `null`.
+
+```csharp
+Task SetFingerprintAsync(long id, string? value, CancellationToken cancellationToken = default)
+```
+
+```csharp
+await client.Client.SetFingerprintAsync(id, "Windows 7");
+await client.Client.SetFingerprintAsync(id, null);
+```
+
+Errors: `ValidationException` (`Invalid fingerprint value.`), `ApiException` 400 (not active, provider error).
+
+## RotateAsync
+
+Queues an IP rotation of the proxy. Once per 120 s per proxy. Authorized by the proxy's rotation token, not by the API token: no `Authorization` header is sent.
+
+```csharp
+Task RotateAsync(string tokenOrUrl, CancellationToken cancellationToken = default)
+```
+
+Pass the whole `RotateIpUrl` or its `token` value. Anyone with that URL can rotate the IP: keep it secret.
+
+```csharp
+var proxy = await client.Client.ProxyAsync(id);
+if (proxy.RotateIpUrl != null) await client.Client.RotateAsync(proxy.RotateIpUrl);
+```
+
+Completion means the rotation is queued, not done. Errors: `RateLimitException` (cooldown), `ApiException` 400 `Proxy expired or doesn't exist.`, `ValidationException` (a missing or malformed token).
+
+
+# Orders
+
+An order is a bought proxy; its `Id` is the proxy `Id` of the [Client API](https://on-org.github.io/onlineproxy-dotnet-api/client).
+
+`Order`: `{ Id, ProxyId, UserId, Login, Password, Protocol, Host, Port, IpVersion, Private, GeoCountry, GeoRegion, GeoCity, GeoOperator, RotateIpToken, RotateIpFreq, IpRotatedAt, CityRotation, RotateCityFreq, CityRotatedAt, CredentialsChangedAt, CredentialsChangeSeenAt, Fingerprint, Price, Fee, Income, Bonus, ProlongPeriod, ProlongStatus, ProlongOrderId, Period, BatchOrderId, StopAt, CreatedAt, UpdatedAt }`. Money fields are decimal strings.
+
+All methods can throw `AuthException` (401, or 403 for another account's order), `NotFoundException`, `BannedException`, `RateLimitException` and `TransportException`.
+
+## ListAsync
+
+Your orders, newest first, 15 per page.
+
+```csharp
+Task<Page<BuyerOrder>> ListAsync(string? from = null, string? to = null, int? page = null, CancellationToken cancellationToken = default)
+```
+
+| Param        | Type      | Description                                                                                            |
+| ------------ | --------- | ------------------------------------------------------------------------------------------------------ |
+| `from`, `to` | `string?` | Creation time bounds, inclusive. Prefer ISO-8601 with an offset: a value without one is read as UTC+3. |
+| `page`       | `int?`    | From 1.                                                                                                |
+
+`Page<T>`: `{ Data, Links: { First, Last, Prev, Next }, Meta: { CurrentPage, From, LastPage, Links, Path, PerPage, To, Total } }`. `BuyerOrder` is `Order` plus `Proxy`, `Cashback`, `DebitBonusTransaction`, `CreditBonusTransaction`.
+
+```csharp
+var page = await client.Orders.ListAsync(page: 1);
+Console.WriteLine($"{page.Meta.Total} orders");
+```
+
+## UpdateAsync
+
+Changes rotation intervals and auto-renewal; properties you do not set keep their values.
+
+```csharp
+Task<Order> UpdateAsync(long id, UpdateOrderParams changes, CancellationToken cancellationToken = default)
+```
+
+| `UpdateOrderParams` | Type   | Description                                                                                                            |
+| ------------------- | ------ | ---------------------------------------------------------------------------------------------------------------------- |
+| `RotateIpFreq`      | `int?` | Minutes, 0–60; `0` — off.                                                                                              |
+| `RotateCityFreq`    | `int?` | Hours: 0, 2, 8, 12 or 24; `0` — off.                                                                                   |
+| `ProlongPeriod`     | `int?` | Auto-renewal period, days. Setting it to `null` explicitly turns auto-renewal off; not setting it leaves it unchanged. |
+
+```csharp
+var order = await client.Orders.UpdateAsync(id, new UpdateOrderParams { ProlongPeriod = 30 });
+await client.Orders.UpdateAsync(id, new UpdateOrderParams { ProlongPeriod = null }); // auto-renewal off
+```
+
+Errors: `ValidationException` (`The selected renewal period is not available.`, `Renewal is not available.`), `ApiException` 400 `Proxy expired.`.
+
+## RotateAsync
+
+Queues an IP rotation. Once per 60 s per order.
+
+```csharp
+Task<OrderRotation> RotateAsync(long id, CancellationToken cancellationToken = default)
+```
+
+```csharp
+var rotation = await client.Orders.RotateAsync(id);
+Console.WriteLine($"next rotation in {rotation.RotateIpAvailableIn} s");
+```
+
+Errors: `RateLimitException` (cooldown), `ApiException` 400 (no IP rotation, or not active).
+
+## CredentialsAsync
+
+Current connection settings of an active order. 10 requests per minute per user.
+
+```csharp
+Task<Credentials> CredentialsAsync(long id, CancellationToken cancellationToken = default)
+```
+
+`Credentials`: `{ Protocol, Host, Port, Login, Password }`.
+
+```csharp
+var credentials = await client.Orders.CredentialsAsync(id);
+Console.WriteLine($"{credentials.Host}:{credentials.Port}");
+```
+
+Errors: `ApiException` 400 `Order is not on sale`.
+
+## ExternalIpAsync
+
+The IP address seen through the proxy. Can take about 10 s.
+
+```csharp
+Task<ExternalIp> ExternalIpAsync(long id, CancellationToken cancellationToken = default)
+```
+
+```csharp
+var ip = (await client.Orders.ExternalIpAsync(id)).Ip;
+```
+
+Errors: `ApiException` 400 (not active, IP not determined).
+
+## VpnConfigAsync
+
+Downloads the OpenVPN configuration of an active order whose provider supports it.
+
+```csharp
+Task<VpnConfig> VpnConfigAsync(long id, CancellationToken cancellationToken = default)
+```
+
+`VpnConfig`: `{ ContentType, Filename, Bytes }`. `ContentType` is `text/plain` (a `config.ovpn`) or `application/zip`, depending on the provider; `Filename` is `null` without a `Content-Disposition` header.
+
+```csharp
+using System.IO;
+
+var file = await client.Orders.VpnConfigAsync(id);
+File.WriteAllBytes(file.Filename ?? "config.ovpn", file.Bytes);
+```
+
+Errors: `ApiException` 400 (not active, no VPN), `ApiException` 500 (invalid provider answer).
+
+## ChangeProtocolAsync
+
+Switches the proxy to another protocol (`http` or `socks5`), at most twice per order. Credentials or even the proxy may change: apply the `To` values.
+
+```csharp
+Task<ProtocolChange> ChangeProtocolAsync(long id, string protocol, CancellationToken cancellationToken = default)
+```
+
+`ProtocolChange`: `{ Id, OrderId, Changes: { Protocol, Login, Password, Host, Port, ProxyId }, CreatedAt, UpdatedAt }`, each change `{ From, To }` or `null` when unchanged.
+
+```csharp
+var change = await client.Orders.ChangeProtocolAsync(id, "socks5");
+if (change.Changes.Port != null) Console.WriteLine($"new port {change.Changes.Port.To}");
+```
+
+Errors: `ApiException` 400 `Protocol change is not available.`, `RateLimitException` (a change in progress, `RetryAfter == null`), `ValidationException`.
+
+## RecoverAsync
+
+Queues a recovery of a non-working private proxy: health check, reboot, check again and, with `replaceAllowed`, a replacement.
+
+```csharp
+Task<ProxyRecovery> RecoverAsync(long id, bool replaceAllowed, CancellationToken cancellationToken = default)
+```
+
+`ProxyRecovery`: `{ Id, OrderId, ReplaceAllowed, State, Precheck, Reboot, Postcheck, Replace, ReplaceChanges, Status, TicketId, AvailableIn, CreatedAt, UpdatedAt }`. `Status` is `null` while in progress.
+
+```csharp
+var recovery = await client.Orders.RecoverAsync(id, replaceAllowed: false);
+```
+
+Errors: `ApiException` 400 `Recovery is not supported.` / `Order is not on sale`, `RateLimitException` (the previous recovery is not finished, or the reboot interval).
+
+## RecoveryAsync
+
+A recovery; poll it until `Status` is not `null`.
+
+```csharp
+Task<ProxyRecovery> RecoveryAsync(long recoveryId, CancellationToken cancellationToken = default)
+```
+
+```csharp
+var status = (await client.Orders.RecoveryAsync(7)).Status;
+```
+
+Errors: `NotFoundException` `ProxyRecovery not found.`.
+
+## FeedbackAsync
+
+Creates the order feedback, or updates it; omitted fields keep their values.
+
+```csharp
+Task<Feedback> FeedbackAsync(long id, bool? rating = null, string? review = null, CancellationToken cancellationToken = default)
+```
+
+`Feedback`: `{ Id, OrderId, Rating, Review, CreatedAt, UpdatedAt }`. `review` is 4–255 characters.
+
+```csharp
+await client.Orders.FeedbackAsync(id, rating: true, review: "Stable and fast");
+```
+
+Errors: `ValidationException`.
+
+
+# Sale
+
+The sale part of the cabinet API (`https://onlineproxy.io/api/v1`). Prices are grouped into pools: one per period, country, type and price. Buy at a pool `Price` exactly.
+
+`OrderFilter`: `ProxyFilter { GeoCountry, GeoRegion, GeoCity, GeoOperator, Type, Protocol }` (lists, empty = any) plus `bool? CityRotation`. The server echoes stored filters as `SaleFilters` (`{ GeoCountry, …, CityRotation }`, every list present).
+
+All methods except `CatalogAsync` and `CountriesAsync` need a token and can throw `AuthException`, `BannedException`, `RateLimitException` (120 requests per minute) and `TransportException`.
+
+## CatalogAsync
+
+Public price overview per country. No token needed.
+
+```csharp
+Task<IReadOnlyList<CatalogItem>> CatalogAsync(CancellationToken cancellationToken = default)
+```
+
+`CatalogItem`: `{ Country, Types: [{ Type: "shared", Price }, { Type: "private", Price }], Periods: [{ Period: 1 | 7 | 30, Types }] }`. `Price` is `null` when not in stock.
+
+```csharp
+var catalog = await client.Sale.CatalogAsync();
+```
+
+## CountriesAsync
+
+Country codes enabled for the catalog, sorted. No token needed. Not the list of countries in stock.
+
+```csharp
+Task<IReadOnlyList<string>> CountriesAsync(CancellationToken cancellationToken = default)
+```
+
+```csharp
+var codes = await client.Sale.CountriesAsync(); // ["AD", "AE", …]
+```
+
+## PoolsAsync
+
+Sale pools with the stock at each price.
+
+```csharp
+Task<IReadOnlyList<Pool>> PoolsAsync(ProxyFilter? filter = null, int? period = null, bool? cityRotation = null, CancellationToken cancellationToken = default)
+```
+
+`period`: 1, 7, 14 or 30. `Pool`: `{ Filters: { GeoCountry, Type }, Count, Price, Period }`.
+
+```csharp
+var pools = await client.Sale.PoolsAsync(new ProxyFilter { GeoCountry = new[] { "DE" } }, period: 7);
+```
+
+Errors: `ValidationException`.
+
+## OfferAsync
+
+What `count` purchases of a pool would get. Here the type is a single value.
+
+```csharp
+Task<Offer> OfferAsync(OfferFilter filters, int period, string price, int count, CancellationToken cancellationToken = default)
+```
+
+| Param     | Type          | Description                                                                                       |
+| --------- | ------------- | ------------------------------------------------------------------------------------------------- |
+| `filters` | `OfferFilter` | The `OrderFilter` lists and `CityRotation`, with a required single `Type`: `private` or `shared`. |
+| `period`  | `int`         | Days: 1, 7, 14 or 30.                                                                             |
+| `price`   | `string`      | A pool price.                                                                                     |
+| `count`   | `int`         | 1–10.                                                                                             |
+
+`Offer`: `{ GeoCity, GeoOperator, Rotate: { Configurable, Freq }?, Network ("3g" / "4g" / "5g"), Vpn, FingerprintSupported }`.
+
+```csharp
+var offer = await client.Sale.OfferAsync(new OfferFilter { Type = "shared", GeoCountry = new[] { "US" } }, 7, "5.00", 2);
+```
+
+Errors: `ApiException` 400 `No proxies available to order` (no pool at this price or not enough stock), `ValidationException`.
+
+## OrderManyAsync
+
+Buys one proxy from a pool and debits the balance (bonus balance first, up to 30 % of the price). Synchronous: returns the created [order](https://on-org.github.io/onlineproxy-dotnet-api/orders).
+
+```csharp
+Task<Order> OrderManyAsync(int period, string price, OrderFilter? filters = null, long? proxyId = null, string? referrerShopId = null, CancellationToken cancellationToken = default)
+```
+
+| Param                       | Type               | Description                                           |
+| --------------------------- | ------------------ | ----------------------------------------------------- |
+| `period`, `price`           | `int`, `string`    | The pool's period and exact price.                    |
+| `filters`                   | `OrderFilter?`     | Pool filters.                                         |
+| `proxyId`, `referrerShopId` | `long?`, `string?` | Showcase purchase of a seller's proxy: both together. |
+
+```csharp
+var order = await client.Sale.OrderManyAsync(1, "2.50", new OrderFilter { GeoCountry = new[] { "DE" } });
+```
+
+Errors: `ApiException` 400 `Insufficient funds.` / `No proxies available to order`, `ApiException` with `Status` 200 for a billing error (`Payment not found!`), `ValidationException`.
+
+## BatchOrderAsync
+
+Queues the purchase of 2–10 proxies from one pool. A background job buys them; the created orders carry `BatchOrderId`.
+
+```csharp
+Task<BatchOrder> BatchOrderAsync(int period, string price, int count, OrderFilter? filters = null, CancellationToken cancellationToken = default)
+```
+
+`BatchOrder`: `{ Id, UserId, Filters, Period, Price, Count, Status, CreatedAt, UpdatedAt }`; `Status` is `new` in this answer.
+
+```csharp
+var batch = await client.Sale.BatchOrderAsync(7, "5.00", 3, new OrderFilter { GeoCountry = new[] { "US" } });
+```
+
+Errors: `ApiException` 400 `Insufficient funds.` / `No proxies available to order`, `ApiException` status 200 (billing), `ValidationException`.
+
+## SubscribeAsync
+
+E-mail notification once matching proxies are in stock.
+
+```csharp
+Task<Subscription> SubscribeAsync(string email, OrderFilter? filters = null, int? period = null, CancellationToken cancellationToken = default)
+```
+
+An identical open subscription is returned unchanged. `Subscription`: `{ Id, UserId, Email, Filters, Period, CheckAt, SatisfiedAt, CreatedAt, UpdatedAt }`.
+
+```csharp
+var subscription = await client.Sale.SubscribeAsync("me@example.com", new OrderFilter { GeoCountry = new[] { "FR" } });
+```
+
+Errors: `ApiException` 400 `Proxy in stock` (buy instead), `RateLimitException` with `RetryAfter == null` at 25 subscriptions, `ValidationException`.
+
+## DeferredOrdersAsync
+
+Your deferred orders, not paginated.
+
+```csharp
+Task<IReadOnlyList<DeferredOrder>> DeferredOrdersAsync(string? status = null, bool? recent = null, CancellationToken cancellationToken = default)
+```
+
+`recent: true` — only those updated within 30 minutes. `status`: `new`, `pending`, `success`, `missing`, `low_balance`, `failed`, `expired`.
+
+```csharp
+var pending = await client.Sale.DeferredOrdersAsync("pending");
+```
+
+## CreateDeferredOrderAsync
+
+Saves a purchase to run after a balance top-up that references its id. No balance check, no debit now.
+
+```csharp
+Task<DeferredOrder> CreateDeferredOrderAsync(int period, string price, OrderFilter? filters = null, long? proxyId = null, string? referrerShopId = null, CancellationToken cancellationToken = default)
+```
+
+`DeferredOrder`: `{ Id, UserId, PaymentOrderId, ShopUserId, ProxyId, Filters, Period, Price, TestAllowReal, Status, OrderId, CreatedAt, UpdatedAt }`.
+
+```csharp
+var deferred = await client.Sale.CreateDeferredOrderAsync(30, "40.00", new OrderFilter { GeoCountry = new[] { "DE" } });
+```
+
+Errors: `ApiException` 400 `No proxies available to order` (no pool at this price), `ValidationException`.
+
+
+# Testing
+
+`MockOnlineProxy` is an in-process fake of the OnlineProxy API that ships with the package. It is an `ITransport` that answers like the real backend — same shapes, same statuses and messages, `Retry-After` on cooldowns — and keeps a balance, offers, orders and their rotation times. Your code talks to a normal `OnlineProxyClient`, so nothing in it changes for tests. It is deterministic: ids, logins, ports and rotation tokens come from a counter, and time stands still until you call `AdvanceClock`. It is thread-safe.
+
+## Setup
+
+```csharp
+using OnlineProxy.Api;
+
+var mock = new MockOnlineProxy(new MockOptions { Balance = "10.00" });
+var client = mock.Client(); // an OnlineProxyClient wired to the mock
+```
+
+| `MockOptions` | Default                             | Description                                                                                                                            |
+| ------------- | ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `ApiKey`      | `"mock-key"`                        | Token the mock accepts. `mock.Client()` uses it; `mock.Client(new OnlineProxyClientOptions { ApiKey = "x" })` tests a wrong one (401). |
+| `Balance`     | `"100.00"`                          | Starting balance, USD, a decimal string.                                                                                               |
+| `Offers`      | DE private and US shared, see below | What is on sale (`IReadOnlyList<MockOffer>`); replaces the defaults.                                                                   |
+| `Clock`       | `2026-01-01T00:00:00Z`              | Start of the mock clock (`DateTimeOffset?`); it moves only with `AdvanceClock`.                                                        |
+
+`MockOffer`: `{ Country, Type, Operator, City, Region?, Protocol (list of "http" / "socks5"), Prices (period → "2.50"), Stock, CityRotation? }`. Defaults:
+
+| Country | Type      | Operator / City    | Prices (1 / 7 / 30 days)   | Stock | City rotation |
+| ------- | --------- | ------------------ | -------------------------- | ----- | ------------- |
+| `DE`    | `private` | Vodafone / Berlin  | `2.50` / `12.00` / `40.00` | 5     | yes           |
+| `US`    | `shared`  | Verizon / New York | `0.90` / `5.00` / `18.00`  | 5     | no            |
+
+```csharp
+using System.Collections.Generic;
+using OnlineProxy.Api;
+
+var mock = new MockOnlineProxy(new MockOptions
+{
+    Offers = new[]
+    {
+        new MockOffer { Country = "FR", Type = "shared", Operator = "Orange", City = "Paris", Prices = new Dictionary<int, string> { [7] = "4.00" }, Stock = 3 },
+    },
+    Clock = new DateTimeOffset(2030, 5, 1, 12, 0, 0, TimeSpan.Zero),
+});
+```
+
+`mock.Client(options?)` takes the usual [client options](https://on-org.github.io/onlineproxy-dotnet-api/#client-options); `Transport` is ignored. To build the client yourself, set `mock.Transport` as the transport; any `BaseUrl` works:
+
+```csharp
+using OnlineProxy.Api;
+
+var mock = new MockOnlineProxy();
+var client = new OnlineProxyClient(new OnlineProxyClientOptions { ApiKey = "mock-key", Transport = mock.Transport });
+```
+
+## A full example
+
+Buy a proxy, rotate its IP, hit the 120-second cooldown, move the clock, rotate again. No sleeping: the cooldown follows the mock clock. xUnit here; any test framework works the same.
+
+```csharp
+using System;
+using System.Threading.Tasks;
+using OnlineProxy.Api;
+using Xunit;
+
+public class OnlineProxyTests
+{
+    [Fact]
+    public async Task RotatesWaitsOutTheCooldownRotatesAgain()
+    {
+        var mock = new MockOnlineProxy(new MockOptions { Balance = "10.00" });
+        var client = mock.Client();
+        var germany = new OrderFilter { GeoCountry = new[] { "DE" } };
+
+        var tariff = (await client.Client.TariffsAsync(germany))[0];
+        var proxy = await client.Client.OrderAsync(tariff.Period, tariff.Price, germany);
+        Assert.Equal("7.50", mock.Balance());
+
+        await client.Client.RotateAsync(proxy.RotateIpUrl!);
+        var error = await Assert.ThrowsAsync<RateLimitException>(() => client.Client.RotateAsync(proxy.RotateIpUrl!));
+        Assert.Equal(120, error.RetryAfter);
+
+        mock.AdvanceClock(TimeSpan.FromSeconds(120));
+        await client.Client.RotateAsync(proxy.RotateIpUrl!);
+    }
+}
+```
+
+## Errors
+
+`FailNext(status, body?, path?)` makes the next request (or the next one to `path`, relative to `/api/`) answer that status. `body` is any JSON-serializable value, e.g. an anonymous object. Without a body it sends the server's default: `{"message": "Unauthenticated."}` for 401, `Too Many Attempts.` plus `Retry-After: 60` for 429, `Banned` for 456, `{message, errors: {}}` for 422. `FailNext(200, new { error = "WARNING_LOW_BALANCE" })` reproduces the billing answer the server sends with HTTP 200. `FailNextTransport(status = 502, path?)` makes the next request fail with a non-JSON body (`TransportException`).
+
+```csharp
+using System.Threading.Tasks;
+using OnlineProxy.Api;
+using Xunit;
+
+public class ErrorTests
+{
+    [Fact]
+    public async Task MapsServerFailuresToTypedExceptions()
+    {
+        var mock = new MockOnlineProxy();
+        var client = mock.Client();
+
+        mock.FailNext(456);
+        await Assert.ThrowsAsync<BannedException>(() => client.Client.BalanceAsync());
+
+        mock.FailNext(200, new { error = "WARNING_LOW_BALANCE" }, path: "v1/sale/order");
+        var billing = await Assert.ThrowsAsync<ApiException>(() => client.Sale.OrderManyAsync(1, "2.50"));
+        Assert.Equal((200, "WARNING_LOW_BALANCE"), (billing.Status, billing.Message));
+
+        mock.FailNextTransport(503);
+        await Assert.ThrowsAsync<TransportException>(() => client.Client.BalanceAsync());
+
+        Assert.Equal("100.00", (await client.Client.BalanceAsync()).Value); // one-shot
+    }
+}
+```
+
+The state produces the real errors too: 401 `Unauthenticated.` without a valid token, 404 `Order not found.` for an unknown id, 422 with `Errors` for invalid parameters, 400 `No proxies available to order` for a wrong price or no stock, `Low Balance` / `Insufficient funds.` when the balance is short, `Order is not on sale` / `Proxy expired.` for an expired order, 429 with `Retry-After` on the rotation cooldowns (token 120 s, order 60 s, city 180 s).
+
+## Inspecting requests
+
+`mock.Requests` lists every request received: `Method`, `Path` (relative to `/api/`), `Query` (decoded; every key maps to its values, so repeated `geo_country[]` keeps them all), `Body` (the JSON of a POST/PUT), `Headers` (case-insensitive names).
+
+```csharp
+using System.Threading.Tasks;
+using OnlineProxy.Api;
+using Xunit;
+
+public class RequestTests
+{
+    [Fact]
+    public async Task SendsFiltersWithBrackets()
+    {
+        var mock = new MockOnlineProxy();
+        await mock.Client().Client.TariffsAsync(new ProxyFilter { GeoCountry = new[] { "DE", "US" } });
+
+        var request = Assert.Single(mock.Requests);
+        Assert.Equal(("GET", "client/v1/tariffs"), (request.Method, request.Path));
+        Assert.Equal(new[] { "DE", "US" }, request.Query["geo_country[]"]);
+        Assert.Equal("Bearer mock-key", request.Headers["authorization"]);
+    }
+}
+```
+
+## Control API
+
+| Member                                   | Description                                                                       |
+| ---------------------------------------- | --------------------------------------------------------------------------------- |
+| `Client(options?)`                       | A normal `OnlineProxyClient` wired to the mock.                                   |
+| `Transport`                              | The fake `ITransport` (the mock itself).                                          |
+| `SetBalance(amount)` / `Balance()`       | Set / read the balance, a decimal string.                                         |
+| `AddOffer(offer)`                        | Put an offer on sale.                                                             |
+| `SetStock(country, type, n)`             | Set the stock of an offer; throws `InvalidOperationException` for an unknown one. |
+| `AdvanceClock(by)`                       | Move time forward by a `TimeSpan`: cooldowns run down, orders expire.             |
+| `Expire(orderId)`                        | The order ends now.                                                               |
+| `FailNext(status, body?, path?)`         | The next request answers that status and body.                                    |
+| `FailNextTransport(status = 502, path?)` | The next request fails with a non-JSON body.                                      |
+| `Orders()`                               | Snapshots of the bought orders, for assertions.                                   |
+| `Requests`                               | Log of the requests received (a copy).                                            |
+| `Reset()`                                | Back to the constructor's state (balance, offers, clock).                         |
+
+## What the mock does
+
+- **Client API**: `FiltersAsync` lists the values of offers in stock (`geo_country` arrives as an object with numeric keys when there are more than two countries, as on the server — the client normalizes it); `TariffsAsync` gives the minimum price per period; `OrderAsync` takes the exact minimum price, charges the balance and lowers the stock; `ProxiesAsync` splits active and expired by the clock; `UpdateProxyAsync` validates the frequencies; fingerprints work on private proxies only.
+- **Sale**: `CatalogAsync`, `CountriesAsync`, `PoolsAsync` and `OfferAsync` are derived from the offers; `OrderManyAsync` buys at an exact pool price; `BatchOrderAsync` buys all `count` at once or answers 400; showcase purchases (`proxyId`) are not modelled (422 `The proxy_id is invalid.`); subscriptions and deferred orders are stored (deferred ones stay `new`: nothing links them to a top-up).
+- **Orders**: paginated 15 per page with `Links`/`Meta`; `ExternalIpAsync` is `192.0.2.<id mod 256>`; `VpnConfigAsync` is a `text/plain` `config.ovpn`; `ChangeProtocolAsync` switches protocol and port (at most twice); `RecoverAsync` succeeds at once; `FeedbackAsync` answers 201, then 200.
+- **Account**: `PaymentAsync` amounts are numbers, bonus `null`; `CheckBalanceAsync` uses the money balance only; `PeriodsAsync` `[1, 7, 14, 30]`; `FeeAsync` 30 % / `0.30`.
+- Not imitated: the global rate limits (60/120 per minute), bonuses, reboot intervals of recoveries, another account's resources (403).
