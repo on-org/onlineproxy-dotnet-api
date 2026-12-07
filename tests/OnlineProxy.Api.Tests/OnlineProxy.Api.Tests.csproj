@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>net8.0</TargetFrameworks>
+    <!--
+      .NET Framework run of the netstandard2.0 build where a runner exists: Windows, or Mono with -p:TestNetFx=true.
+      Needs SDK 9.0.300+ (Roslyn 4.14): Microsoft.Testing.Platform (xunit.v3) generates its own
+      Microsoft.CodeAnalysis.EmbeddedAttribute, which older compilers reject for net472 (CS8336), and the newer
+      compiler package cannot load into the .NET 8 SDK's MSBuild. CI runs net472 tests with the latest SDK.
+    -->
+    <TargetFrameworks Condition="('$(OS)' == 'Windows_NT' Or '$(TestNetFx)' == 'true') And $([MSBuild]::VersionGreaterThanOrEquals('$(NETCoreSdkVersion)', '9.0.300'))">net8.0;net472</TargetFrameworks>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>OnlineProxy.Api.Tests</RootNamespace>
+    <!-- Required for IDE0005 (unused usings) under EnforceCodeStyleInBuild; the XML file itself is unused. -->
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!-- CS1591: tests need no XML docs. xUnit1051: offline tests answer instantly, nothing to cancel. -->
+    <NoWarn>$(NoWarn);CS1591;xUnit1051</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.12.0" />
+    <PackageReference Include="xunit.v3" Version="4.0.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="4.0.1" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'net8.0'">
+    <!-- Compiles the C# examples of README.md and docs/content/*.md against the SDK. -->
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.14.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit" />
+    <ProjectReference Include="../../src/OnlineProxy.Api/OnlineProxy.Api.csproj" />
+    <None Include="fixtures/*.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>
