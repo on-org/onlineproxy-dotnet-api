@@ -1,0 +1,51 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>netstandard2.0;net8.0</TargetFrameworks>
+    <RootNamespace>OnlineProxy.Api</RootNamespace>
+    <AssemblyName>OnlineProxy.Api</AssemblyName>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+
+    <!-- Package -->
+    <PackageId>OnlineProxy.Api</PackageId>
+    <Version>1.0.0</Version>
+    <Authors>on-org</Authors>
+    <Description>Typed async client for the OnlineProxy API (mobile proxies: buy, manage, rotate; catalog, orders, account) with a built-in offline MockOnlineProxy for tests. netstandard2.0 and net8.0: .NET Framework 4.6.2+, .NET 6/8/9+, Unity/Mono.</Description>
+    <PackageTags>onlineproxy;proxy;mobile-proxy;4g-proxy;socks5;rotating-proxy;api-client;sdk</PackageTags>
+    <PackageProjectUrl>https://on-org.github.io/onlineproxy-dotnet-api/</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/on-org/onlineproxy-dotnet-api</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageReleaseNotes>See https://github.com/on-org/onlineproxy-dotnet-api/blob/main/CHANGELOG.md</PackageReleaseNotes>
+    <Copyright>Copyright (c) on-org</Copyright>
+
+    <!-- Symbols and Source Link (built into the .NET 8+ SDK for GitHub repos) -->
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+
+    <EnablePackageValidation>true</EnablePackageValidation>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'netstandard2.0'">
+    <!-- In-box on net8.0; the only dependency, and only for netstandard2.0. -->
+    <PackageReference Include="System.Text.Json" Version="8.0.5" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
+    <InternalsVisibleTo Include="OnlineProxy.Api.Tests" />
+  </ItemGroup>
+
+  <!-- PackageReleaseNotes: the CHANGELOG section of this version. -->
+  <Target Name="SetReleaseNotesFromChangelog" BeforeTargets="GenerateNuspec;_GetPackageFiles">
+    <PropertyGroup>
+      <_Changelog>$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)../../CHANGELOG.md'))</_Changelog>
+      <_ChangelogSection>$([System.Text.RegularExpressions.Regex]::Match($(_Changelog), '(?ms)^## $(Version)\r?\n(.*?)(?=^## |\z)').Groups[1].Value.Trim())</_ChangelogSection>
+      <PackageReleaseNotes Condition="'$(_ChangelogSection)' != ''">$(_ChangelogSection)</PackageReleaseNotes>
+    </PropertyGroup>
+  </Target>
+
+</Project>
